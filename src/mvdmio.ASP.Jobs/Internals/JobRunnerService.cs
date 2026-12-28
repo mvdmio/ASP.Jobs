@@ -222,7 +222,7 @@ internal sealed class JobRunnerService : BackgroundService
       {
          await PerformJob(job, ct);
       }
-      catch (Exception ex) when (ex is TaskCanceledException or OperationCanceledException)
+      catch (Exception ex) when (IsShutdownCancellation(ex, ct))
       {
          // Expected during shutdown
       }
@@ -290,7 +290,7 @@ internal sealed class JobRunnerService : BackgroundService
                _logger.LogDebug("Finished job {JobType} with parameters {@Parameters} in {Duration}", jobBusItem.JobType.Name, GetLoggedParameters(), duration);
             }
          }
-         catch (Exception ex) when (ex is TaskCanceledException or OperationCanceledException)
+         catch (Exception ex) when (IsShutdownCancellation(ex, cancellationToken))
          {
             // Ignore cancellation exceptions; they are expected when the service is stopped.
             wasCanceled = true;
@@ -315,7 +315,7 @@ internal sealed class JobRunnerService : BackgroundService
          else if (executionException is null)
          {
             // Runner-side hooks are fire-safe observers: a throw is logged but never changes the chain outcome.
-            await InvokeHookSafelyAsync(() => job.OnJobExecutedAsync(jobBusItem.Parameters, cancellationToken), nameof(IJob.OnJobExecutedAsync), jobBusItem.JobType);
+            await InvokeHookSafelyAsync(() => job.OnJobExecutedAsync(jobBusItem.Parameters, cancellationToken), nameof(IJob.OnJobExecutedAsync), jobBusItem.JobType, cancellationToken);
             shouldFinalizeChain = true;
          }
          else
@@ -330,7 +330,7 @@ internal sealed class JobRunnerService : BackgroundService
             else
             {
                // No matching behavior, or the retry budget is depleted: the chain ends in failure.
-               await InvokeHookSafelyAsync(() => job.OnJobFailedAsync(jobBusItem.Parameters, executionException, cancellationToken), nameof(IJob.OnJobFailedAsync), jobBusItem.JobType);
+               await InvokeHookSafelyAsync(() => job.OnJobFailedAsync(jobBusItem.Parameters, executionException, cancellationToken), nameof(IJob.OnJobFailedAsync), jobBusItem.JobType, cancellationToken);
                shouldFinalizeChain = true;
             }
          }
@@ -380,7 +380,7 @@ internal sealed class JobRunnerService : BackgroundService
          // an unhandled exception on this runner's fire-and-forget background task.
          delay = matchedBehavior.ComputeDelay(exception, nextAttempt);
       }
-      catch (Exception ex) when (ex is TaskCanceledException or OperationCanceledException)
+      catch (Exception ex) when (IsShutdownCancellation(ex, cancellationToken))
       {
          // Ignore cancellation exceptions; they are expected when the service is stopped.
          return false;
@@ -392,7 +392,7 @@ internal sealed class JobRunnerService : BackgroundService
          activity?.AddException(ex);
          activity?.SetStatus(ActivityStatusCode.Error, "Retry delay computation failed");
 
-         await InvokeHookSafelyAsync(() => job.OnJobFailedAsync(jobBusItem.Parameters, exception, cancellationToken), nameof(IJob.OnJobFailedAsync), jobBusItem.JobType);
+         await InvokeHookSafelyAsync(() => job.OnJobFailedAsync(jobBusItem.Parameters, exception, cancellationToken), nameof(IJob.OnJobFailedAsync), jobBusItem.JobType, cancellationToken);
          return true;
       }
 
@@ -412,7 +412,7 @@ internal sealed class JobRunnerService : BackgroundService
                NextAttemptAtUtc = nextAttemptAtUtc
             };
 
-            await InvokeHookSafelyAsync(() => job.OnJobRetryAsync(jobBusItem.Parameters, exception, retryContext, cancellationToken), nameof(IJob.OnJobRetryAsync), jobBusItem.JobType);
+            await InvokeHookSafelyAsync(() => job.OnJobRetryAsync(jobBusItem.Parameters, exception, retryContext, cancellationToken), nameof(IJob.OnJobRetryAsync), jobBusItem.JobType, cancellationToken);
 
             _logger.LogInformation(
                "Retrying job {JobType} (attempt {Attempt}/{MaxRetries}) at {NextAttemptAtUtc} after: {ExceptionMessage}",
@@ -523,13 +523,13 @@ internal sealed class JobRunnerService : BackgroundService
    ///    Invokes a runner-side lifecycle hook (<see cref="IJob.OnJobExecutedAsync"/>, <see cref="IJob.OnJobFailedAsync"/>,
    ///    <see cref="IJob.OnJobRetryAsync"/>) as a fire-safe observer: a throw is logged and never alters the chain outcome.
    /// </summary>
-   private async Task InvokeHookSafelyAsync(Func<Task> hook, string hookName, Type jobType)
+   private async Task InvokeHookSafelyAsync(Func<Task> hook, string hookName, Type jobType, CancellationToken cancellationToken)
    {
       try
       {
          await hook();
       }
-      catch (Exception ex) when (ex is TaskCanceledException or OperationCanceledException)
+      catch (Exception ex) when (IsShutdownCancellation(ex, cancellationToken))
       {
          // Expected during shutdown.
       }
@@ -537,6 +537,13 @@ internal sealed class JobRunnerService : BackgroundService
       {
          _logger.LogError(ex, "Error while executing {HookName} for job {JobType}", hookName, jobType.Name);
       }
+   }
+
+   // Asked wherever the job's own code throws: a cancellation exception while the runner keeps running, such as an HTTP
+   // timeout, is a failure like any other. The stopping token decides, not the exception.
+   private static bool IsShutdownCancellation(Exception exception, CancellationToken stoppingToken)
+   {
+      return exception is OperationCanceledException && stoppingToken.IsCancellationRequested;
    }
 
    /// <summary>

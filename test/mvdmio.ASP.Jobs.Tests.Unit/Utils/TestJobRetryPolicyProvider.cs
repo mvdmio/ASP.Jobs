@@ -7,5 +7,14 @@ namespace mvdmio.ASP.Jobs.Tests.Unit.Utils;
 /// </summary>
 public class TestJobRetryPolicyProvider
 {
-   public RetryPolicy Policy { get; set; } = new();
+   private RetryPolicy _policy = new();
+
+   // When set, reading Policy throws this, as a RetryPolicy getter of a job can.
+   public Exception? ThrowOnRead { get; set; }
+
+   public RetryPolicy Policy
+   {
+      get => ThrowOnRead is null ? _policy : throw ThrowOnRead;
+      set => _policy = value;
+   }
 }

@@ -258,6 +258,11 @@ wins. An exception that matches no declared behavior is not retried - `OnJobFail
 without a policy. `MaxRetries` excludes the first attempt: a value of `5` allows up to 5 retries after the initial
 failure. The delay before retry *n* is `InitialDelay * BackoffFactor^(n-1)`, capped at `MaxDelay` when set.
 
+**Timeouts are failures.** A `TaskCanceledException` or `OperationCanceledException` thrown while the application keeps
+running, for example by an HTTP request that timed out, is a failure like any other: declare a
+`RetryBehavior<TaskCanceledException>` to retry an HTTP timeout, which `RetryBehavior<TimeoutException>` does not match.
+Stopping the application ends a running job quietly, with no error, no retry and no hook.
+
 **`OnJobFailedAsync` only fires once the Execution Chain definitively fails** - the retry budget is depleted, or the
 exception doesn't match any declared behavior. It never fires for an attempt that is going to be retried.
 
